@@ -53,6 +53,20 @@ def test_free_slots_skip_taken_time(service):
     assert "13:00" in starts
 
 
+def test_back_to_back_booking_is_created(service):
+    # Issue 001 reproduction: R101 taken 10:00–11:00, another student books 11:00–12:00.
+    service.create_booking("R101", "s1", at(SUNDAY, "10:00"), at(SUNDAY, "11:00"))
+    service.create_booking("R101", "s2", at(SUNDAY, "11:00"), at(SUNDAY, "12:00"))
+    assert len(service.list_bookings("R101", date.fromisoformat(SUNDAY))) == 2
+
+
+def test_free_slots_include_slot_right_after_booking(service):
+    service.create_booking("R101", "s1", at(SUNDAY, "10:00"), at(SUNDAY, "11:00"))
+    starts = {s.strftime("%H:%M") for s, _ in service.free_slots("R101", date.fromisoformat(SUNDAY), 60)}
+    assert "09:00" in starts
+    assert "11:00" in starts
+
+
 def test_free_slots_saturday_closed(service):
     assert service.free_slots("R101", date.fromisoformat(SATURDAY), 60) == []
 

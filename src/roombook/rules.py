@@ -30,8 +30,12 @@ def opening_hours(day: date) -> tuple[time, time] | None:
 
 
 def overlaps(a_start: datetime, a_end: datetime, b_start: datetime, b_end: datetime) -> bool:
-    """True when two time ranges share at least one minute (R3)."""
-    return a_start <= b_end and b_start <= a_end
+    """True when two time ranges share at least one minute (R3).
+
+    Ranges are half-open [start, end), so back-to-back bookings (10:00–11:00 and 11:00–12:00)
+    do not overlap.
+    """
+    return a_start < b_end and b_start < a_end
 
 
 def _on_slot(moment: datetime) -> bool:
