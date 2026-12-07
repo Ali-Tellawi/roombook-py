@@ -23,7 +23,7 @@ A CLI for booking study rooms at the Kinneret library. Standard library only at 
    - line 45 `self.room(room_id)` finds the room, or raises `UnknownRoom` (line 30).
    - line 46 `store.load_bookings()` reads `data/bookings.json` (`store.py:36`).
    - lines 47-54 build a `Booking` with an 8-character id from `uuid4`.
-   - line 55 `validate_booking(...)` (`rules.py:45`) checks R1–R5 and returns a list of error codes.
+   - line 55 `validate_booking(...)` (`rules.py:51`) checks R1–R5 and returns a list of error codes.
    - lines 56-57: any error raises `BookingError(codes)`.
    - lines 58-59 append the booking and call `store.save_bookings(existing)`.
 5. `src/roombook/store.py:42` `save_bookings()` turns each booking into a dict (`models.py:36` `to_dict`) and rewrites the whole `data/bookings.json` (line 46).
@@ -31,11 +31,13 @@ A CLI for booking study rooms at the Kinneret library. Standard library only at 
 
 ## Claim checked against the code
 Claim: "back-to-back bookings (10:00–11:00, then 11:00–12:00) are allowed" (spec R3).
-`rules.py:32` `overlaps()` uses half-open ranges (`a_start < b_end and b_start < a_end`). Running
+`rules.py:38` `overlaps()` uses half-open ranges (`a_start < b_end and b_start < a_end`). Running
 `validate_booking` on that pair returns `[]`, so the claim holds in the current code.
 
 ## Where the code doesn't match the docs
-- **R1, Friday hours (issue 002):** `rules.py:25-29` `opening_hours()` closes only on Saturday and returns 08:00–22:00
-  for every other day. The spec says Friday closes at 14:00. A Friday 15:00–16:00 booking validates with no errors.
 - **CLAUDE.md says the user-facing strings are in Hebrew**, but `cli.MESSAGES` (`cli.py:12-19`) and every other printed string are in English.
-- **CLAUDE.md says tests never touch the filesystem**, but `tests/test_service.py:74` and `:85` write to `tmp_path` with `JsonStore`.
+- **CLAUDE.md says tests never touch the filesystem**, but `tests/test_service.py:80` and `:91` write to `tmp_path` with `JsonStore`.
+
+## Fixed
+- **R1, Friday hours (issue 002):** fixed in PR #3. `rules.py:26` `opening_hours()` now returns 08:00–14:00 on Friday,
+  so a Friday 15:00–16:00 booking gets `OUTSIDE_HOURS`.
