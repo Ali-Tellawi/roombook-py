@@ -3,7 +3,7 @@ from datetime import date
 
 import pytest
 
-from conftest import SATURDAY, SUNDAY, at, booking
+from conftest import FRIDAY, SATURDAY, SUNDAY, at, booking
 from roombook import cli
 from roombook.service import BookingError, UnknownRoom
 from roombook.store import JsonStore
@@ -69,6 +69,12 @@ def test_free_slots_include_slot_right_after_booking(service):
 
 def test_free_slots_saturday_closed(service):
     assert service.free_slots("R101", date.fromisoformat(SATURDAY), 60) == []
+
+
+def test_free_slots_friday_end_at_14(service):
+    # Issue 002: `free` must not offer Friday slots after 14:00.
+    slots = service.free_slots("R101", date.fromisoformat(FRIDAY), 60)
+    assert slots[-1][1] == at(FRIDAY, "14:00")
 
 
 def test_json_store_round_trip(tmp_path, rooms):

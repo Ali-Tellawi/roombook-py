@@ -55,6 +55,16 @@ def test_friday_morning_is_open(rooms):
     assert validate_booking(booking(day=FRIDAY, start="09:00", end="10:00"), rooms[0], []) == []
 
 
+def test_friday_booking_ending_at_14_is_valid(rooms):
+    assert validate_booking(booking(day=FRIDAY, start="13:00", end="14:00"), rooms[0], []) == []
+
+
+def test_friday_after_14_is_outside_hours(rooms):
+    # Issue 002 / spec R1: Friday 08:00–14:00. Spec acceptance example: 13:30–14:30.
+    assert OUTSIDE_HOURS in validate_booking(booking(day=FRIDAY, start="13:30", end="14:30"), rooms[0], [])
+    assert OUTSIDE_HOURS in validate_booking(booking(day=FRIDAY, start="15:00", end="16:00"), rooms[0], [])
+
+
 def test_too_short(rooms):
     assert BAD_LENGTH in validate_booking(booking(start="10:00", end="10:00"), rooms[0], [])
 
