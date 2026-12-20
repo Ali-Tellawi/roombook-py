@@ -14,48 +14,59 @@ def bid_for_today(game):
     market = game.see_market()
     status = game.my_status()
     today = market["round"] - 1                       # needs count the days from 0 (Sunday)
-    for need in status["needs"]:
-        if need["day"] != today:
-            continue
-        room = choose_room(need, market["rooms"])
+    held_today = sum(1 for b in status["bookings"] if b["start"][:10] == market["date"])
+    needs = [n for n in status["needs"] if n["day"] == today]
+    needs.sort(key=lambda n: -n["value"])             # the most valuable needs first
+    for need in needs[:max(0, MAX_BOOKINGS_PER_DAY - held_today)]:
+        room, start = choose_room_and_start(need, market["rooms"])
         if room is None:
             continue
-        start = choose_start(need, room)
         credits = choose_credits(need, game.my_status())   # fresh status: it counts the bids placed a moment ago
-        if start is None or credits < 1:
+        if credits < 1:
             continue
-        game.place_bid(room["room_id"], start, add_minutes(start, need["minutes"]), credits)
+        if game.place_bid(room["room_id"], start, add_minutes(start, need["minutes"]), credits).get("ok"):
+            take(room, start, need["minutes"])         # my next bid today must not overlap this one
 
 
-def choose_room(need, rooms):
-    """Return one of `rooms`, or None to skip this need.
+MAX_BOOKINGS_PER_DAY = 2                              # roombook rule R4
+
+
+def choose_room_and_start(need, rooms):
+    """Return (room, start), or (None, None) to skip this need.
 
     need: {"minutes": 90, "group_size": 5, "screen": True, "value": 30, ...}
     room: {"room_id": "R103", "capacity": 6, "has_screen": True, "free_30min_starts": ["08:00", "08:30", ...]}
     """
-    # TODO 1. My rule: of the rooms that fit, take the smallest one.
-    good = [room for room in rooms if fits(need, room)]
-    if not good:
-        return None
-    return min(good, key=lambda room: room["capacity"])
+    # TODO 1. My rule: of the rooms that fit, the smallest one that still has a free hour for this need.
+    good = sorted((room for room in rooms if fits(need, room)), key=lambda room: room["capacity"])
+    # TODO 2. My rule: avoid the morning rush (09:00-13:00), where the other players bid. Then any free hour.
+    for quiet in (True, False):
+        for room in good:
+            for start in room["free_30min_starts"]:
+                if quiet and overlaps(start, need["minutes"], "09:00", "13:00"):
+                    continue
+                if is_free(room, start, need["minutes"]):
+                    return room, start
+    return None, None
 
 
-def choose_start(need, room):
-    """Return a start time such as "10:00", or None."""
-    # TODO 2. My rule: between 08:00 and 16:00, the first start where the room is free for the whole need.
-    for start in room["free_30min_starts"]:
-        if start < "08:00" or add_minutes(start, need["minutes"]) > "16:00":
-            continue
-        if is_free(room, start, need["minutes"]):
-            return start
-    return None
+def overlaps(start, minutes, busy_from, busy_to):
+    return start < busy_to and add_minutes(start, minutes) > busy_from
+
+
+def take(room, start, minutes):
+    """Mark these slots as no longer free, in my own copy of the market."""
+    for passed in range(0, minutes, 30):
+        slot = add_minutes(start, passed)
+        if slot in room["free_30min_starts"]:
+            room["free_30min_starts"].remove(slot)
 
 
 def choose_credits(need, status):
     """Return how many credits to bid: a whole number. 0 means no bid."""
-    # TODO 3. My rule: bid half of what the need is worth, but never more than I can pay.
+    # TODO 3. My rule: bid 30% of what the need is worth, but never more than I can pay.
     can_pay = status["balance"] - status["open_bids_credits"]
-    return min(int(need["value"] * 0.5), can_pay)
+    return min(int(need["value"] * 0.3), can_pay)
 
 
 def fits(need, room):
