@@ -17,11 +17,13 @@ def bid_for_today(game):
     held_today = sum(1 for b in status["bookings"] if b["start"][:10] == market["date"])
     needs = [n for n in status["needs"] if n["day"] == today]
     needs.sort(key=lambda n: -n["value"])             # the most valuable needs first
+    crowded = crowded_hours(market, status)
     for need in needs[:max(0, MAX_BOOKINGS_PER_DAY - held_today)]:
-        room, start = choose_room_and_start(need, market["rooms"])
+        room, start = choose_room_and_start(need, market["rooms"], crowded)
         if room is None:
             continue
-        credits = choose_credits(need, game.my_status())   # fresh status: it counts the bids placed a moment ago
+        safe = bool(crowded) and not any(overlaps(start, need["minutes"], a, b) for a, b in crowded)
+        credits = choose_credits(need, game.my_status(), safe)   # fresh status: it counts today's earlier bids
         if credits < 1:
             continue
         if game.place_bid(room["room_id"], start, add_minutes(start, need["minutes"]), credits).get("ok"):
@@ -31,7 +33,20 @@ def bid_for_today(game):
 MAX_BOOKINGS_PER_DAY = 2                              # roombook rule R4
 
 
-def choose_room_and_start(need, rooms):
+def crowded_hours(market, status):
+    """Hours where others will probably bid today: where they won yesterday (public), and where I won
+    yesterday (also public, so a player can follow me there). A list of ("HH:MM", "HH:MM")."""
+    me = status["agent"]
+    hours = [(w["start"][11:16], w["end"][11:16]) for w in market["last_winning_bids"]
+             if w.get("agent") != me and w.get("start")]
+    mine = sorted(b["start"][:10] for b in status["bookings"] if b["start"][:10] < market["date"])
+    if mine:
+        hours += [(b["start"][11:16], add_minutes(b["start"][11:16], 180))
+                  for b in status["bookings"] if b["start"][:10] == mine[-1]]
+    return hours
+
+
+def choose_room_and_start(need, rooms, crowded):
     """Return (room, start), or (None, None) to skip this need.
 
     need: {"minutes": 90, "group_size": 5, "screen": True, "value": 30, ...}
@@ -39,15 +54,16 @@ def choose_room_and_start(need, rooms):
     """
     # TODO 1. My rule: of the rooms that fit, the smallest one that still has a free hour for this need.
     good = sorted((room for room in rooms if fits(need, room)), key=lambda room: room["capacity"])
-    # TODO 2. My rule: avoid the morning rush (09:00-13:00), where the other players bid. Then any free hour.
-    for quiet in (True, False):
-        for room in good:
-            for start in room["free_30min_starts"]:
-                if quiet and overlaps(start, need["minutes"], "09:00", "13:00"):
-                    continue
-                if is_free(room, start, need["minutes"]):
-                    return room, start
-    return None, None
+    # TODO 2. My rule: the free hour that touches the fewest crowded hours; on a tie, the smaller room, then earlier.
+    best, best_score = (None, None), None
+    for size_rank, room in enumerate(good):
+        for start in room["free_30min_starts"]:
+            if not is_free(room, start, need["minutes"]):
+                continue
+            score = (sum(overlaps(start, need["minutes"], a, b) for a, b in crowded), size_rank, start)
+            if best_score is None or score < best_score:
+                best, best_score = (room, start), score
+    return best
 
 
 def overlaps(start, minutes, busy_from, busy_to):
@@ -62,11 +78,16 @@ def take(room, start, minutes):
             room["free_30min_starts"].remove(slot)
 
 
-def choose_credits(need, status):
+def choose_credits(need, status, safe):
     """Return how many credits to bid: a whole number. 0 means no bid."""
-    # TODO 3. My rule: bid 30% of what the need is worth, but never more than I can pay.
+    # TODO 3. My rule: 30% of what the need is worth where I expect no rivals, SHARE_UNSURE where I am not sure.
+    # Never more than I can pay.
     can_pay = status["balance"] - status["open_bids_credits"]
-    return min(int(need["value"] * 0.3), can_pay)
+    share = 0.3 if safe else SHARE_UNSURE
+    return min(int(need["value"] * share), can_pay)
+
+
+SHARE_UNSURE = 0.4
 
 
 def fits(need, room):
