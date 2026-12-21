@@ -119,6 +119,7 @@ def bid_for_today(game):
     needs = [n for n in status["needs"] if n["day"] == today]
     needs.sort(key=lambda n: -n["value"])             # the most valuable needs first
     crowded = crowded_hours(market, status)
+    placed = 0
     for need in needs[:max(0, MAX_BOOKINGS_PER_DAY - held_today)]:
         room, start, choices = choose_room_and_start(need, market["rooms"], crowded, luck)
         if room is None:
@@ -133,9 +134,26 @@ def bid_for_today(game):
             status["open_bids_credits"] = result["open_bids_credits"]   # counts this bid for the next one
             take(room, start, need["minutes"])         # my next bid today must not overlap this one
             MEMORY["my_bids"].append((room["room_id"], f"{market['date']}T{start}"))
+            placed += 1
+    if placed == 0 and held_today < MAX_BOOKINGS_PER_DAY:
+        bid_for_any_room(game, market, status)
+
+
+def bid_for_any_room(game, market, status):
+    """Every day a room, even without a need today: 30 minutes, the smallest room, the latest free hour."""
+    can_pay = status["balance"] - status["open_bids_credits"]
+    credits = min(ANY_ROOM_CREDITS, can_pay)
+    rooms = sorted(market["rooms"], key=lambda r: r["capacity"])
+    starts = [(r, s) for r in rooms for s in r["free_30min_starts"]]
+    if credits < 1 or not starts:
+        return
+    room, start = max(starts, key=lambda rs: (minutes_between("00:00", rs[1]), -rs[0]["capacity"]))
+    if game.place_bid(room["room_id"], start, add_minutes(start, 30), credits).get("ok"):
+        MEMORY["my_bids"].append((room["room_id"], f"{market['date']}T{start}"))
 
 
 MAX_BOOKINGS_PER_DAY = 2                              # roombook rule R4
+ANY_ROOM_CREDITS = 2
 
 
 def crowded_hours(market, status):
