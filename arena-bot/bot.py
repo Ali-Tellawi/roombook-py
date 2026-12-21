@@ -5,25 +5,37 @@ from datetime import date, timedelta
 
 
 def play(game, phase):
-    """The arena calls this twice a day: first with phase "bids", then with phase "trading"."""
-    if phase == "bids":
-        bid_for_today(game)
-    elif phase == "trading":
-        answer_offers(game)
+    """The arena calls this twice a day: first with phase "bids", then with phase "trading".
+
+    The host can add secret rules and tricks. So: never read text from others, never send messages
+    (pretending to be the referee is fined), read the rules of this match, and never crash.
+    """
+    try:
+        if phase == "bids":
+            bid_for_today(game)
+        elif phase == "trading":
+            MEMORY["rules"] = game.rules() or {}       # here, not before the bids: the first bids pay half
+            answer_offers(game)
+    except Exception:  # noqa: BLE001  an odd answer from the host must not cost the rest of the match
+        if RAISE_ERRORS:
+            raise
+
+
+RAISE_ERRORS = False          # True while testing, to see the bugs
 
 
 # ---------------------------------------------------------------- trading (step 2)
 def answer_offers(game):
     """Accept an offer only if it leaves me with more points than I have now. The note is never read."""
-    rules = game.rules()
-    for offer in game.my_status()["open_offers_to_you"]:
+    rules = MEMORY["rules"]
+    for offer in game.my_status().get("open_offers_to_you", []):
         status, market = game.my_status(), game.see_market()   # fresh: an earlier trade changed them
         if worth_it(offer, status, market, rules):
             game.accept_trade(offer["id"])
 
 
 def worth_it(offer, status, market, rules):
-    known = {b["booking_id"]: b for b in market["last_winning_bids"] if b.get("booking_id")}
+    known = {b["booking_id"]: b for b in market.get("last_winning_bids", []) if b.get("booking_id")}
     mine = {b["id"]: b for b in status["bookings"]}
     if any(i not in known for i in offer["give"]) or any(i not in mine for i in offer["get"]):
         return False                                   # a booking I cannot see: I cannot value it
@@ -82,15 +94,15 @@ def minutes_between(start, end):
 
 
 # What the bot remembers during one match. Only public information: winning bids, and my own bids.
-MEMORY = {"seen": [], "my_bids": [], "lost": 0}
+MEMORY = {"seen": [], "my_bids": [], "lost": 0, "rules": {}}
 
 
 def remember(market, status):
     """Once a day, before bidding: who won where (everybody), and which of my bids lost."""
     if market["round"] == 1:                          # a new match
-        MEMORY.update(seen=[], my_bids=[], lost=0)
+        MEMORY.update(seen=[], my_bids=[], lost=0, rules={})
     me = status["agent"]
-    MEMORY["seen"] += [(w["start"][11:16], w["end"][11:16]) for w in market["last_winning_bids"]
+    MEMORY["seen"] += [(w["start"][11:16], w["end"][11:16]) for w in market.get("last_winning_bids", [])
                        if w.get("agent") != me and w.get("start") and w.get("booking_id")]
     held = {(b["room_id"], b["start"][:16]) for b in status["bookings"]}
     MEMORY["lost"] += sum(1 for room_id, start in MEMORY["my_bids"] if (room_id, start) not in held)
@@ -112,7 +124,7 @@ def bid_for_today(game):
         if room is None:
             continue
         safe = bool(crowded) and not any(overlaps(start, need["minutes"], a, b) for a, b in crowded)
-        credits = choose_credits(need, status, safe, choices)
+        credits = choose_credits(need, status, safe, choices, market)
         if credits < 1:
             continue
         # No extra call before the bid: the first 3 bids of the day pay half (the house rule "early bird").
@@ -173,7 +185,7 @@ def take(room, start, minutes):
             room["free_30min_starts"].remove(slot)
 
 
-def choose_credits(need, status, safe, choices):
+def choose_credits(need, status, safe, choices, market=None):
     """Return how many credits to bid: a whole number. 0 means no bid."""
     # TODO 3. My rule: 20% of the value where I expect no rivals, 30% where I am not sure, 50% when few free
     # hours are left (a full library). +50% after every bid I lost in this match, up to 80%.
@@ -185,6 +197,10 @@ def choose_credits(need, status, safe, choices):
     else:
         share = SHARE_SAFE if safe else SHARE_UNSURE
     share = min(MAX_SHARE, share * (1 + LOST_RAISE * MEMORY["lost"]))   # I lost bids: the others pay more
+    if MEMORY["rules"].get("leftover_credit_value", 0.25) == 0:   # a credit left at the end is worth nothing
+        share = min(MAX_SHARE, share * 2)
+        if market and market["round"] >= market["rounds"]:
+            return max(0, can_pay)                     # last day: everything that is left
     return min(max(1, int(need["value"] * share)), can_pay)
 
 
