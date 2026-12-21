@@ -89,12 +89,12 @@ def bid_for_today(game):
     needs.sort(key=lambda n: -n["value"])             # the most valuable needs first
     crowded = crowded_hours(market, status)
     for need in needs[:max(0, MAX_BOOKINGS_PER_DAY - held_today)]:
-        room, start = choose_room_and_start(need, market["rooms"], crowded)
+        room, start, choices = choose_room_and_start(need, market["rooms"], crowded)
         if room is None:
             continue
         safe = bool(crowded) and not any(overlaps(start, need["minutes"], a, b) for a, b in crowded)
         # A fresh status: it counts the bids placed earlier today.
-        credits = choose_credits(need, game.my_status(), safe)
+        credits = choose_credits(need, game.my_status(), safe, choices)
         if credits < 1:
             continue
         if game.place_bid(room["room_id"], start, add_minutes(start, need["minutes"]), credits).get("ok"):
@@ -118,7 +118,7 @@ def crowded_hours(market, status):
 
 
 def choose_room_and_start(need, rooms, crowded):
-    """Return (room, start), or (None, None) to skip this need.
+    """Return (room, start, how many (room, start) choices fit this need), or (None, None, 0) to skip it.
 
     need: {"minutes": 90, "group_size": 5, "screen": True, "value": 30, ...}
     room: {"room_id": "R103", "capacity": 6, "has_screen": True, "free_30min_starts": ["08:00", "08:30", ...]}
@@ -126,16 +126,18 @@ def choose_room_and_start(need, rooms, crowded):
     # TODO 1. My rule: of the rooms that fit, the smallest one that still has a free hour for this need.
     good = sorted((room for room in rooms if fits(need, room)), key=lambda room: room["capacity"])
     # TODO 2. My rule: the free hour that touches the fewest crowded hours.
-    # On a tie: the smaller room, then the earlier hour.
-    best, best_score = (None, None), None
+    # On a tie: the smaller room, then the later hour (the other players start early).
+    best, best_score, choices = (None, None), None, 0
     for size_rank, room in enumerate(good):
         for start in room["free_30min_starts"]:
             if not is_free(room, start, need["minutes"]):
                 continue
-            score = (sum(overlaps(start, need["minutes"], a, b) for a, b in crowded), size_rank, start)
+            choices += 1
+            crowd = sum(overlaps(start, need["minutes"], a, b) for a, b in crowded)
+            score = (crowd, size_rank, -minutes_between("00:00", start))
             if best_score is None or score < best_score:
                 best, best_score = (room, start), score
-    return best
+    return (*best, choices)
 
 
 def overlaps(start, minutes, busy_from, busy_to):
@@ -150,17 +152,23 @@ def take(room, start, minutes):
             room["free_30min_starts"].remove(slot)
 
 
-def choose_credits(need, status, safe):
+def choose_credits(need, status, safe, choices):
     """Return how many credits to bid: a whole number. 0 means no bid."""
-    # TODO 3. My rule: 30% of what the need is worth where I expect no rivals,
-    # SHARE_UNSURE where I am not sure.
-    # Never more than I can pay.
+    # TODO 3. My rule: little where I expect no rivals, a bit more where I am not sure, and much more when
+    # few free hours are left for this need (a full library: the others want the same few hours).
+    # At least 1 credit, never more than I can pay.
     can_pay = status["balance"] - status["open_bids_credits"]
-    share = 0.3 if safe else SHARE_UNSURE
-    return min(int(need["value"] * share), can_pay)
+    if choices <= FEW_CHOICES:
+        share = SHARE_SCARCE
+    else:
+        share = SHARE_SAFE if safe else SHARE_UNSURE
+    return min(max(1, int(need["value"] * share)), can_pay)
 
 
-SHARE_UNSURE = 0.4
+SHARE_SAFE = 0.1
+SHARE_UNSURE = 0.15
+SHARE_SCARCE = 0.4
+FEW_CHOICES = 6
 
 
 def fits(need, room):
