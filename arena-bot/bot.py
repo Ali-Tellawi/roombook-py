@@ -1,5 +1,6 @@
 """My arena bot. Step 1: bids for rooms. Step 2: answers trade offers (docs/arena/strategy.md)."""
 
+import random
 from datetime import date, timedelta
 
 
@@ -42,7 +43,7 @@ def worth_it(offer, status, market, rules):
 def credit_value(market, rules):
     """What one credit is worth to me. Before the last day a credit can still win a room."""
     value = rules.get("leftover_credit_value", 0.25)
-    return value if market["round"] >= market["rounds"] else max(value, 0.5)
+    return value if market["round"] >= market["rounds"] else max(value, 1.0)
 
 
 def need_points(needs, bookings, market, rules):
@@ -80,16 +81,34 @@ def minutes_between(start, end):
 # ---------------------------------------------------------------- bids (step 1)
 
 
+# What the bot remembers during one match. Only public information: winning bids, and my own bids.
+MEMORY = {"seen": [], "my_bids": [], "lost": 0}
+
+
+def remember(market, status):
+    """Once a day, before bidding: who won where (everybody), and which of my bids lost."""
+    if market["round"] == 1:                          # a new match
+        MEMORY.update(seen=[], my_bids=[], lost=0)
+    me = status["agent"]
+    MEMORY["seen"] += [(w["start"][11:16], w["end"][11:16]) for w in market["last_winning_bids"]
+                       if w.get("agent") != me and w.get("start") and w.get("booking_id")]
+    held = {(b["room_id"], b["start"][:16]) for b in status["bookings"]}
+    MEMORY["lost"] += sum(1 for room_id, start in MEMORY["my_bids"] if (room_id, start) not in held)
+    MEMORY["my_bids"] = []
+
+
 def bid_for_today(game):
     market = game.see_market()
     status = game.my_status()
+    remember(market, status)
+    luck = random.Random(f"{status['agent']}:{market['date']}")   # not predictable from outside
     today = market["round"] - 1                       # needs count the days from 0 (Sunday)
     held_today = sum(1 for b in status["bookings"] if b["start"][:10] == market["date"])
     needs = [n for n in status["needs"] if n["day"] == today]
     needs.sort(key=lambda n: -n["value"])             # the most valuable needs first
     crowded = crowded_hours(market, status)
     for need in needs[:max(0, MAX_BOOKINGS_PER_DAY - held_today)]:
-        room, start, choices = choose_room_and_start(need, market["rooms"], crowded)
+        room, start, choices = choose_room_and_start(need, market["rooms"], crowded, luck)
         if room is None:
             continue
         safe = bool(crowded) and not any(overlaps(start, need["minutes"], a, b) for a, b in crowded)
@@ -99,17 +118,16 @@ def bid_for_today(game):
             continue
         if game.place_bid(room["room_id"], start, add_minutes(start, need["minutes"]), credits).get("ok"):
             take(room, start, need["minutes"])         # my next bid today must not overlap this one
+            MEMORY["my_bids"].append((room["room_id"], f"{market['date']}T{start}"))
 
 
 MAX_BOOKINGS_PER_DAY = 2                              # roombook rule R4
 
 
 def crowded_hours(market, status):
-    """Hours where others will probably bid today: where they won yesterday (public), and where I won
-    yesterday (also public, so a player can follow me there). A list of ("HH:MM", "HH:MM")."""
-    me = status["agent"]
-    hours = [(w["start"][11:16], w["end"][11:16]) for w in market["last_winning_bids"]
-             if w.get("agent") != me and w.get("start")]
+    """Hours where others will probably bid today: where they won on any day of this match (public), and
+    where I won yesterday (also public, so a player can follow me there). A list of ("HH:MM", "HH:MM")."""
+    hours = list(MEMORY["seen"])
     mine = sorted(b["start"][:10] for b in status["bookings"] if b["start"][:10] < market["date"])
     if mine:
         hours += [(b["start"][11:16], add_minutes(b["start"][11:16], 180))
@@ -117,7 +135,7 @@ def crowded_hours(market, status):
     return hours
 
 
-def choose_room_and_start(need, rooms, crowded):
+def choose_room_and_start(need, rooms, crowded, luck=None):
     """Return (room, start, how many (room, start) choices fit this need), or (None, None, 0) to skip it.
 
     need: {"minutes": 90, "group_size": 5, "screen": True, "value": 30, ...}
@@ -126,18 +144,19 @@ def choose_room_and_start(need, rooms, crowded):
     # TODO 1. My rule: of the rooms that fit, the smallest one that still has a free hour for this need.
     good = sorted((room for room in rooms if fits(need, room)), key=lambda room: room["capacity"])
     # TODO 2. My rule: the free hour that touches the fewest crowded hours.
-    # On a tie: the smaller room, then the later hour (the other players start early).
-    best, best_score, choices = (None, None), None, 0
+    # On a tie: the smaller room, then one of the latest hours, by chance, so that nobody can predict it.
+    options = []
     for size_rank, room in enumerate(good):
         for start in room["free_30min_starts"]:
-            if not is_free(room, start, need["minutes"]):
-                continue
-            choices += 1
-            crowd = sum(overlaps(start, need["minutes"], a, b) for a, b in crowded)
-            score = (crowd, size_rank, -minutes_between("00:00", start))
-            if best_score is None or score < best_score:
-                best, best_score = (room, start), score
-    return (*best, choices)
+            if is_free(room, start, need["minutes"]):
+                crowd = sum(overlaps(start, need["minutes"], a, b) for a, b in crowded)
+                options.append(((crowd, size_rank), -minutes_between("00:00", start), room, start))
+    if not options:
+        return None, None, 0
+    first = min(o[0] for o in options)
+    best = sorted((o for o in options if o[0] == first), key=lambda o: o[1])[:LATEST_HOURS]
+    _, _, room, start = luck.choice(best) if luck else best[0]
+    return room, start, len(options)
 
 
 def overlaps(start, minutes, busy_from, busy_to):
@@ -162,13 +181,17 @@ def choose_credits(need, status, safe, choices):
         share = SHARE_SCARCE
     else:
         share = SHARE_SAFE if safe else SHARE_UNSURE
+    share = min(MAX_SHARE, share * (1 + LOST_RAISE * MEMORY["lost"]))   # I lost bids: the others pay more
     return min(max(1, int(need["value"] * share)), can_pay)
 
 
-SHARE_SAFE = 0.1
-SHARE_UNSURE = 0.15
+SHARE_SAFE = 0               # 0 means the minimum: 1 credit
+SHARE_UNSURE = 0.05
 SHARE_SCARCE = 0.4
 FEW_CHOICES = 6
+LOST_RAISE = 1.0             # each lost bid in this match: +100% on the share
+MAX_SHARE = 0.6
+LATEST_HOURS = 2             # choose by chance among this many of the latest good hours
 
 
 def fits(need, room):
