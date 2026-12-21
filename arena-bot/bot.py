@@ -43,7 +43,7 @@ def worth_it(offer, status, market, rules):
 def credit_value(market, rules):
     """What one credit is worth to me. Before the last day a credit can still win a room."""
     value = rules.get("leftover_credit_value", 0.25)
-    return value if market["round"] >= market["rounds"] else max(value, 1.0)
+    return value if market["round"] >= market["rounds"] else max(value, 0.5)
 
 
 def need_points(needs, bookings, market, rules):
@@ -112,11 +112,13 @@ def bid_for_today(game):
         if room is None:
             continue
         safe = bool(crowded) and not any(overlaps(start, need["minutes"], a, b) for a, b in crowded)
-        # A fresh status: it counts the bids placed earlier today.
-        credits = choose_credits(need, game.my_status(), safe, choices)
+        credits = choose_credits(need, status, safe, choices)
         if credits < 1:
             continue
-        if game.place_bid(room["room_id"], start, add_minutes(start, need["minutes"]), credits).get("ok"):
+        # No extra call before the bid: the first 3 bids of the day pay half (the house rule "early bird").
+        result = game.place_bid(room["room_id"], start, add_minutes(start, need["minutes"]), credits)
+        if result.get("ok"):
+            status["open_bids_credits"] = result["open_bids_credits"]   # counts this bid for the next one
             take(room, start, need["minutes"])         # my next bid today must not overlap this one
             MEMORY["my_bids"].append((room["room_id"], f"{market['date']}T{start}"))
 
@@ -173,8 +175,9 @@ def take(room, start, minutes):
 
 def choose_credits(need, status, safe, choices):
     """Return how many credits to bid: a whole number. 0 means no bid."""
-    # TODO 3. My rule: little where I expect no rivals, a bit more where I am not sure, and much more when
-    # few free hours are left for this need (a full library: the others want the same few hours).
+    # TODO 3. My rule: 20% of the value where I expect no rivals, 30% where I am not sure, 50% when few free
+    # hours are left (a full library). +50% after every bid I lost in this match, up to 80%.
+    # In the live match the class paid 13-15 credits a room: 1 credit lost almost every day.
     # At least 1 credit, never more than I can pay.
     can_pay = status["balance"] - status["open_bids_credits"]
     if choices <= FEW_CHOICES:
@@ -185,12 +188,12 @@ def choose_credits(need, status, safe, choices):
     return min(max(1, int(need["value"] * share)), can_pay)
 
 
-SHARE_SAFE = 0               # 0 means the minimum: 1 credit
-SHARE_UNSURE = 0.05
-SHARE_SCARCE = 0.4
+SHARE_SAFE = 0.2
+SHARE_UNSURE = 0.3
+SHARE_SCARCE = 0.5
 FEW_CHOICES = 6
-LOST_RAISE = 1.0             # each lost bid in this match: +100% on the share
-MAX_SHARE = 0.6
+LOST_RAISE = 0.5             # each lost bid in this match: +50% on the share
+MAX_SHARE = 0.8
 LATEST_HOURS = 2             # choose by chance among this many of the latest good hours
 
 
