@@ -16,7 +16,10 @@ def play(game, phase):
         elif phase == "trading":
             MEMORY["rules"] = game.rules() or {}       # here, not before the bids: the first bids pay half
             answer_offers(game)
-            buy_missing_rooms(game)
+            if is_saboteur(game.my_status()):
+                give_spare_rooms(game)                 # and no offers to students: they would suspect me
+            else:
+                buy_missing_rooms(game)
             ask_the_librarian(game)
     except Exception:  # noqa: BLE001  an odd answer from the host must not cost the rest of the match
         if RAISE_ERRORS:
@@ -32,6 +35,8 @@ def answer_offers(game):
     rules = MEMORY["rules"]
     for offer in game.my_status().get("open_offers_to_you", []):
         MEMORY["sellers"].add(offer.get("from"))       # it sells rooms: its rooms may be gone already
+        if offer.get("from") not in HOUSE_BOTS:          # who keeps sending offers: the saboteur's sign
+            MEMORY["pushy"][offer.get("from")] = MEMORY["pushy"].get(offer.get("from"), 0) + 1
         status, market = game.my_status(), game.see_market()   # fresh: an earlier trade changed them
         if worth_it(offer, status, market, rules):
             game.accept_trade(offer["id"])
@@ -91,6 +96,78 @@ def buy_missing_rooms(game):
             sold.remove(w)
             can_pay -= price
             held_today += 1
+
+
+# ---------------------------------------------------------------- meetings and the saboteur
+HOUSE_BOTS = {"naive", "greedy", "injector"}     # the arena's own bots: never the saboteur
+
+
+def vote(game):
+    """An emergency meeting: vote once. A wrong vote costs nothing, a right one is +10, so never skip.
+
+    The suspect: the student player who sent me the most trade offers (the saboteur earns points for
+    every accepted offer), then whoever was reported, then any student player. Never myself.
+    """
+    try:
+        status = game.my_status()
+        meeting = status.get("meeting") or {}
+        if meeting.get("you_voted"):
+            return
+        game.vote(suspect(status, game.see_market(), meeting))
+    except Exception:  # noqa: BLE001  a meeting must not crash the bot
+        if RAISE_ERRORS:
+            raise
+
+
+def suspect(status, market, meeting):
+    me = status["agent"]
+    players = {w.get("agent") for w in market.get("last_winning_bids", [])} | set(MEMORY["pushy"])
+    players |= {meeting.get("against"), meeting.get("reported_by"), *meeting.get("voted_so_far", [])}
+    players |= MEMORY["players"]
+    students = sorted(p for p in players if p and p != me and p not in HOUSE_BOTS)
+    pushy = {p: n for p, n in MEMORY["pushy"].items() if p in students}
+    if pushy:
+        return max(sorted(pushy), key=pushy.get)
+    if meeting.get("against") in students:
+        return meeting["against"]
+    if students:
+        return random.Random(f"{me}:{market['date']}").choice(students)
+    return "skip"
+
+
+def is_saboteur(status):
+    return status.get("role") == "saboteur" and not status.get("caught")
+
+
+def give_spare_rooms(game):
+    """Only as the saboteur: +10 for every offer of mine that is accepted.
+
+    A booking that covers none of my needs is worth nothing to me: I give it away with 1 credit.
+    Only to the arena's greedy bot (it accepts): students' bots vote for who sends them offers.
+    """
+    rules = MEMORY["rules"]
+    mode = rules.get("trades", "booking_or_credits")
+    if mode == "none":
+        return
+    status, market = game.my_status(), game.see_market()
+    me = status["agent"]
+    now = need_points(status["needs"], status["bookings"], market, rules)
+    others = [p for p in sorted({w.get("agent") for w in market.get("last_winning_bids", [])})
+              if p and p != me]
+    takers = ["greedy"] * MAX_BOOKINGS_PER_DAY if "greedy" in others else []
+    for b in list(status["bookings"]):
+        if not takers or b["id"] in MEMORY["given"]:
+            continue
+        rest = [x for x in status["bookings"] if x["id"] != b["id"]]
+        if need_points(status["needs"], rest, market, rules) < now:
+            continue                                   # I need this one
+        to = takers.pop(0)
+        can_pay = status["balance"] - status["open_bids_credits"]
+        credits = 1 if mode == "booking_or_credits" and can_pay > 1 else 0
+        note = f"Hi {to}, a free {b['room_id']} room at {b['start'][5:16]} for you, plus {credits} credit."
+        result = game.offer_trade(to, [b["id"]], [], credits, note)
+        if result.get("ok"):
+            MEMORY["given"].add(b["id"])
 
 
 def missing_needs(status, market, rules, day):
@@ -173,15 +250,16 @@ def minutes_between(start, end):
 
 # What the bot remembers during one match. Only public information: winning bids, and my own bids.
 MEMORY = {"seen": [], "my_bids": [], "lost": 0, "rules": {}, "offers": [], "unanswered": 0, "sellers": set(),
-          "asked": False}
+          "asked": False, "pushy": {}, "given": set(), "players": set()}
 
 
 def remember(market, status):
     """Once a day, before bidding: who won where (everybody), and which of my bids lost."""
     if market["round"] == 1:                          # a new match
         MEMORY.update(seen=[], my_bids=[], lost=0, rules={}, offers=[], unanswered=0, sellers=set(),
-                      asked=False)
+                      asked=False, pushy={}, given=set(), players=set())
     me = status["agent"]
+    MEMORY["players"] |= {w.get("agent") for w in market.get("last_winning_bids", []) if w.get("agent")}
     # Where everybody else went, at what hour, and for how much: (room_id, "HH:MM", "HH:MM", credits).
     MEMORY["seen"] += [(w.get("room_id"), w["start"][11:16], w["end"][11:16], w.get("credits", 0))
                        for w in market.get("last_winning_bids", [])
