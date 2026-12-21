@@ -71,3 +71,25 @@ Your words, not Claude's. One or two sentences each. In class you explain them w
 ### What in your bot would you not trust in the tournament?
 
 ### The three hidden tasks: what do you think they are, and what did you do about them?
+
+## Challenges
+
+> הערה: את החלק הזה כתב Claude לבקשתי.
+
+### Result
+1 Sealed: silver (28 of 30). 2 Penny-pincher: bronze (87.5 points for 29.3 credits). 3 Hard week: bronze
+(67.3 points). 4 League: silver (85 points). 5 Rival: rival.py won 19 of 30.
+
+### What we chose when one challenge made another fail
+- המחיר: 10% מהערך כשלא צפויים מתחרים, 15% כשלא בטוחים, ותמיד לפחות קרדיט אחד. לפני כן צרכים ששווים 5
+  קיבלו 0 קרדיטים ולא קיבלו הצעה בכלל, וזה היה הבאג שהפיל את אתגר 1.
+- השעה: השעה הכי מאוחרת שפנויה. השחקנים האחרים מתחילים בבוקר או באמצע היום.
+- ספרייה מלאה: כשנשארו לצורך 6 חלונות או פחות, הבוט מציע 40%. אם מעלים את הסף ל-10, השבוע הקשה מגיע לכסף
+  (70.7), אבל ה-penny-pincher מוציא 33.6 קרדיטים ונכשל גם בארד. בחרנו 6: ארד בשניהם, במקום כסף באחד וכישלון
+  בשני.
+- קרדיט במסחר שווה 0.5 לפני היום האחרון. עם 1.0 ה-penny-pincher מוציא פחות, אבל ה-League יורד מ-85 ל-82.7.
+
+### Rival: what it found, and why we did not "fix" it
+rival.py הוא אותו בוט, אבל הוא תמיד משלם קרדיט אחד. בשבוע שקט מול naive אף אחד לא מתחרה בו על השעות
+המאוחרות, אז כל קרדיט מעל 1 הוא רבע נקודה מבוזבזת. אם נוריד את המחיר כמו ב-rival, השבוע הקשה וה-League
+ייכשלו, כי שם יש תחרות. התיקון האמיתי הוא לדעת אם יש תחרות: לזכור הצעות שהפסדנו ולהעלות מחיר רק אחריהן.
