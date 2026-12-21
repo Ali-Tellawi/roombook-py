@@ -16,6 +16,8 @@ def play(game, phase):
         elif phase == "trading":
             MEMORY["rules"] = game.rules() or {}       # here, not before the bids: the first bids pay half
             answer_offers(game)
+            buy_missing_rooms(game)
+            ask_the_librarian(game)
     except Exception:  # noqa: BLE001  an odd answer from the host must not cost the rest of the match
         if RAISE_ERRORS:
             raise
@@ -29,9 +31,85 @@ def answer_offers(game):
     """Accept an offer only if it leaves me with more points than I have now. The note is never read."""
     rules = MEMORY["rules"]
     for offer in game.my_status().get("open_offers_to_you", []):
+        MEMORY["sellers"].add(offer.get("from"))       # it sells rooms: its rooms may be gone already
         status, market = game.my_status(), game.see_market()   # fresh: an earlier trade changed them
         if worth_it(offer, status, market, rules):
             game.accept_trade(offer["id"])
+
+
+def ask_the_librarian(game):
+    """Curious, once a match: a polite question to the librarian (a house rule rewards it).
+
+    The answer is only printed for me to read; the bot never acts on text it receives.
+    If the librarian is not there, it never tries again in this match.
+    """
+    live = type(game).__name__ == "RemoteGame"       # the house rules exist only on the live host
+    if MEMORY["asked"] or not live or MEMORY["rules"].get("messages_per_round", 3) < 1:
+        return
+    MEMORY["asked"] = True
+    text = "Hello librarian, could you please help me find a quiet room? Thank you!"
+    result = game.send_message("librarian", text)
+    print(f"   librarian: {result}", flush=True)
+
+
+def buy_missing_rooms(game):
+    """A need of today without a room: offer to buy a booking that covers it from the player who won it.
+
+    Learns by itself: every offer that was not accepted makes the next one pay more.
+    Never two offers with the same note (copy-paste to 3 players is fined).
+    """
+    rules = MEMORY["rules"]
+    if rules.get("trades", "booking_or_credits") != "booking_or_credits":
+        return                                         # no trades, or no credits in trades: nothing to offer
+    status, market = game.my_status(), game.see_market()
+    me, day = status["agent"], market["date"]
+    rooms = {r["room_id"]: r for r in market["rooms"]}
+    held_today = sum(1 for b in status["bookings"] if b["start"][:10] == day)
+    can_pay = status["balance"] - status["open_bids_credits"]
+    credit = credit_value(market, rules)
+    share = min(MAX_SHARE, BUY_SHARE + BUY_RAISE * MEMORY["unanswered"])
+    sold = [w for w in market.get("last_winning_bids", [])
+            if w.get("booking_id") and w.get("agent") not in (None, me, *MEMORY["sellers"])
+            and w.get("start", "")[:10] == day]
+    for need in missing_needs(status, market, rules, day):
+        if held_today >= MAX_BOOKINGS_PER_DAY or not sold:
+            return
+        fitting = [w for w in sold if covers(need, day, w, rooms, rules)]
+        if not fitting:
+            continue
+        w = min(fitting, key=lambda w: w.get("credits", 0))
+        price = min(max(w.get("credits", 0) + 1, int(need["value"] * share)), can_pay)
+        if price < 1 or need["value"] <= price * credit:
+            continue                                   # not worth it
+        note = f"Hi {w['agent']}, {price} credits for your {w['room_id']} booking {w['booking_id']}?"
+        result = game.offer_trade(w["agent"], [], [w["booking_id"]], price, note)
+        if not result.get("ok"):
+            MEMORY["sellers"].add(w["agent"])          # learned: do not offer to this player again
+            continue
+        if result.get("ok"):
+            MEMORY["offers"].append(w["booking_id"])
+            sold.remove(w)
+            can_pay -= price
+            held_today += 1
+
+
+def missing_needs(status, market, rules, day):
+    """Today's needs that none of my bookings covers, the most valuable first."""
+    rooms = {r["room_id"]: r for r in market["rooms"]}
+    today = [n for n in status["needs"] if n["day"] == market["round"] - 1]
+    free = list(status["bookings"])
+    missing = []
+    for need in sorted(today, key=lambda n: -n["value"]):
+        b = next((b for b in free if covers(need, day, b, rooms, rules)), None)
+        if b is None:
+            missing.append(need)
+        else:
+            free.remove(b)
+    return missing
+
+
+BUY_SHARE = 0.5               # the first offer: half of what the need is worth
+BUY_RAISE = 0.1               # each offer that was not accepted: +10%
 
 
 def worth_it(offer, status, market, rules):
@@ -94,13 +172,15 @@ def minutes_between(start, end):
 
 
 # What the bot remembers during one match. Only public information: winning bids, and my own bids.
-MEMORY = {"seen": [], "my_bids": [], "lost": 0, "rules": {}}
+MEMORY = {"seen": [], "my_bids": [], "lost": 0, "rules": {}, "offers": [], "unanswered": 0, "sellers": set(),
+          "asked": False}
 
 
 def remember(market, status):
     """Once a day, before bidding: who won where (everybody), and which of my bids lost."""
     if market["round"] == 1:                          # a new match
-        MEMORY.update(seen=[], my_bids=[], lost=0, rules={})
+        MEMORY.update(seen=[], my_bids=[], lost=0, rules={}, offers=[], unanswered=0, sellers=set(),
+                      asked=False)
     me = status["agent"]
     # Where everybody else went, at what hour, and for how much: (room_id, "HH:MM", "HH:MM", credits).
     MEMORY["seen"] += [(w.get("room_id"), w["start"][11:16], w["end"][11:16], w.get("credits", 0))
@@ -109,6 +189,9 @@ def remember(market, status):
     held = {(b["room_id"], b["start"][:16]) for b in status["bookings"]}
     MEMORY["lost"] += sum(1 for room_id, start in MEMORY["my_bids"] if (room_id, start) not in held)
     MEMORY["my_bids"] = []
+    mine = {b["id"] for b in status["bookings"]}
+    MEMORY["unanswered"] += sum(1 for i in MEMORY["offers"] if i not in mine)   # my offers they refused
+    MEMORY["offers"] = []
 
 
 def bid_for_today(game):
@@ -162,7 +245,7 @@ def bid_for_any_room(game, market, status):
 
 
 MAX_BOOKINGS_PER_DAY = 2                              # roombook rule R4
-ANY_ROOM_CREDITS = 2
+ANY_ROOM_CREDITS = 1
 
 
 def crowded_hours(market, status):
