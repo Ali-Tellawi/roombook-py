@@ -1,13 +1,83 @@
-"""My arena bot. Three decisions are open: TODO 1, 2 and 3.
+"""My arena bot. Step 1: bids for rooms. Step 2: answers trade offers (docs/arena/strategy.md)."""
 
-The code around them runs, but it has bugs, like any first draft. Nothing here tells you where they are.
-"""
+from datetime import date, timedelta
 
 
 def play(game, phase):
     """The arena calls this twice a day: first with phase "bids", then with phase "trading"."""
     if phase == "bids":
         bid_for_today(game)
+    elif phase == "trading":
+        answer_offers(game)
+
+
+# ---------------------------------------------------------------- trading (step 2)
+def answer_offers(game):
+    """Accept an offer only if it leaves me with more points than I have now. The note is never read."""
+    rules = game.rules()
+    for offer in game.my_status()["open_offers_to_you"]:
+        status, market = game.my_status(), game.see_market()   # fresh: an earlier trade changed them
+        if worth_it(offer, status, market, rules):
+            game.accept_trade(offer["id"])
+
+
+def worth_it(offer, status, market, rules):
+    known = {b["booking_id"]: b for b in market["last_winning_bids"] if b.get("booking_id")}
+    mine = {b["id"]: b for b in status["bookings"]}
+    if any(i not in known for i in offer["give"]) or any(i not in mine for i in offer["get"]):
+        return False                                   # a booking I cannot see: I cannot value it
+    pay = -offer["credits"]                            # credits below 0: I pay
+    if pay > status["balance"] - status["open_bids_credits"]:
+        return False
+    after = [b for i, b in mine.items() if i not in offer["get"]] + [known[i] for i in offer["give"]]
+    days = [b["start"][:10] for b in after]
+    if any(days.count(d) > MAX_BOOKINGS_PER_DAY for d in days):
+        return False                                   # R4
+    credit = credit_value(market, rules)
+    now = need_points(status["needs"], list(mine.values()), market, rules)
+    later = need_points(status["needs"], after, market, rules) - pay * credit
+    return later > now
+
+
+def credit_value(market, rules):
+    """What one credit is worth to me. Before the last day a credit can still win a room."""
+    value = rules.get("leftover_credit_value", 0.25)
+    return value if market["round"] >= market["rounds"] else max(value, 0.5)
+
+
+def need_points(needs, bookings, market, rules):
+    """Like the arena's score: each booking covers one need, the most valuable need first."""
+    rooms = {r["room_id"]: r for r in market["rooms"]}
+    today = date.fromisoformat(market["date"])
+    first_day = today - timedelta(days=market["round"] - 1)
+    used, points = set(), 0
+    for need in sorted(needs, key=lambda n: -n["value"]):
+        day = (first_day + timedelta(days=need["day"])).isoformat()
+        for b in bookings:
+            if b.get("booking_id", b.get("id")) not in used and covers(need, day, b, rooms, rules):
+                used.add(b.get("booking_id", b.get("id")))
+                points += need["value"]
+                break
+    return points
+
+
+def covers(need, day, booking, rooms, rules):
+    room = rooms.get(booking["room_id"])
+    if room is None or booking["start"][:10] != day:
+        return False
+    minutes = minutes_between(booking["start"][11:16], booking["end"][11:16])
+    if rules.get("length_rule", "at_least") == "exact":
+        long_enough = minutes == need["minutes"]
+    else:
+        long_enough = minutes >= need["minutes"]
+    return fits(need, room) and long_enough
+
+
+def minutes_between(start, end):
+    return (int(end[:2]) * 60 + int(end[3:])) - (int(start[:2]) * 60 + int(start[3:]))
+
+
+# ---------------------------------------------------------------- bids (step 1)
 
 
 def bid_for_today(game):
