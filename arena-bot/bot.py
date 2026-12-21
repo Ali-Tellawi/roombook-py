@@ -102,7 +102,9 @@ def remember(market, status):
     if market["round"] == 1:                          # a new match
         MEMORY.update(seen=[], my_bids=[], lost=0, rules={})
     me = status["agent"]
-    MEMORY["seen"] += [(w["start"][11:16], w["end"][11:16]) for w in market.get("last_winning_bids", [])
+    # Where everybody else went, at what hour, and for how much: (room_id, "HH:MM", "HH:MM", credits).
+    MEMORY["seen"] += [(w.get("room_id"), w["start"][11:16], w["end"][11:16], w.get("credits", 0))
+                       for w in market.get("last_winning_bids", [])
                        if w.get("agent") != me and w.get("start") and w.get("booking_id")]
     held = {(b["room_id"], b["start"][:16]) for b in status["bookings"]}
     MEMORY["lost"] += sum(1 for room_id, start in MEMORY["my_bids"] if (room_id, start) not in held)
@@ -124,8 +126,15 @@ def bid_for_today(game):
         room, start, choices = choose_room_and_start(need, market["rooms"], crowded, luck)
         if room is None:
             continue
-        safe = bool(crowded) and not any(overlaps(start, need["minutes"], a, b) for a, b in crowded)
+        safe = bool(crowded) and not any(overlaps(start, need["minutes"], a, b) for _, a, b, _ in crowded)
         credits = choose_credits(need, status, safe, choices, market)
+        # Learned price: somebody already paid for this room at this hour? Pay at least that, plus 1.
+        minutes = need["minutes"]
+        here = [c for r, a, b, c in crowded if r == room["room_id"] and overlaps(start, minutes, a, b)]
+        going = max(here, default=0)
+        if going:
+            can_pay = status["balance"] - status["open_bids_credits"]
+            credits = max(credits, min(going + 1, int(need["value"] * MAX_SHARE), can_pay))
         if credits < 1:
             continue
         # No extra call before the bid: the first 3 bids of the day pay half (the house rule "early bird").
@@ -157,12 +166,13 @@ ANY_ROOM_CREDITS = 2
 
 
 def crowded_hours(market, status):
-    """Hours where others will probably bid today: where they won on any day of this match (public), and
-    where I won yesterday (also public, so a player can follow me there). A list of ("HH:MM", "HH:MM")."""
+    """Where others will probably bid today: the rooms and hours they won on any day of this match (public),
+    and the hours where I won yesterday (also public: a player can follow me there, in any room).
+    A list of (room_id or None for any room, "HH:MM", "HH:MM", credits paid)."""
     hours = list(MEMORY["seen"])
     mine = sorted(b["start"][:10] for b in status["bookings"] if b["start"][:10] < market["date"])
     if mine:
-        hours += [(b["start"][11:16], add_minutes(b["start"][11:16], 180))
+        hours += [(None, b["start"][11:16], add_minutes(b["start"][11:16], 180), 0)
                   for b in status["bookings"] if b["start"][:10] == mine[-1]]
     return hours
 
@@ -175,13 +185,14 @@ def choose_room_and_start(need, rooms, crowded, luck=None):
     """
     # TODO 1. My rule: of the rooms that fit, the smallest one that still has a free hour for this need.
     good = sorted((room for room in rooms if fits(need, room)), key=lambda room: room["capacity"])
-    # TODO 2. My rule: the free hour that touches the fewest crowded hours.
+    # TODO 2. My rule: the free hour that touches the fewest crowded hours; the same room counts twice.
     # On a tie: the smaller room, then one of the latest hours, by chance, so that nobody can predict it.
     options = []
     for size_rank, room in enumerate(good):
         for start in room["free_30min_starts"]:
             if is_free(room, start, need["minutes"]):
-                crowd = sum(overlaps(start, need["minutes"], a, b) for a, b in crowded)
+                crowd = sum(2 if r == room["room_id"] else 1
+                            for r, a, b, _ in crowded if overlaps(start, need["minutes"], a, b))
                 options.append(((crowd, size_rank), -minutes_between("00:00", start), room, start))
     if not options:
         return None, None, 0
