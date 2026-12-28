@@ -1,0 +1,16 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "mcp__arena__(accept_trade|offer_trade|sell|cancel_booking)",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "sh \"$CLAUDE_PROJECT_DIR/.claude/hooks/py.sh\" \"$CLAUDE_PROJECT_DIR/.claude/hooks/guard_trades.py\"",
+            "onFailure": "block"
+          }
+        ]
+      }
+    ]
+  }
+}
