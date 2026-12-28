@@ -1,6 +1,7 @@
-"""PreToolUse hook: the team's rules for accept_trade, enforced. Three rules are here.
+"""PreToolUse hook: our rules for giving a room away, enforced.
 
-Claude Code runs this file before every accept_trade and gives it the call as JSON on stdin.
+Claude Code runs this file before accept_trade, offer_trade, sell and cancel_booking.
+It gives the call as JSON on stdin.
 Exit code 2 stops the call, and Claude reads what we print to stderr. Exit code 0 lets it pass.
 """
 
@@ -42,25 +43,38 @@ def main() -> str:
         now = json.loads((Path(call["cwd"]) / ".arena" / "now.json").read_text(encoding="utf-8"))
     except (OSError, ValueError, KeyError):
         return "We do not know the terms of this offer. Call my_status first."
-    offer_id = call["tool_input"].get("offer_id")
-    offer = next((o for o in now.get("open_offers_to_you", []) if o["id"] == offer_id), None)
-    if offer is None:
-        return "This offer is not in our last my_status. Call my_status first."
-    # get = what they want from us. credits > 0: what they pay us now. A promise is not a payment.
-    if offer["get"] and not offer["give"] and offer["credits"] < MIN_CREDITS:
-        return (f"Team rule: we do not give a room for {offer['credits']} credits now. "
-                f"The limit is {MIN_CREDITS}.")
+    tool, args = call.get("tool_name", "").removeprefix("mcp__arena__"), call["tool_input"]
+    # leaving: our rooms that go. credits: what we are paid now, or None when the price is not the question.
+    if tool == "offer_trade":                              # here credits < 0 means that they pay us
+        leaving, credits = args.get("give") or [], None if args.get("get") else -(args.get("credits") or 0)
+    elif tool == "sell":
+        leaving, credits = [args.get("booking_id")], args.get("min_price") or 0
+    elif tool == "cancel_booking":
+        leaving, credits = [args.get("booking_id")], None
+    else:                                                  # accept_trade: get = what they want from us
+        offers = now.get("open_offers_to_you", [])
+        offer = next((o for o in offers if o["id"] == args.get("offer_id")), None)
+        if offer is None:
+            return "This offer is not in our last my_status. Call my_status first."
+        leaving, credits = offer["get"], None if offer["give"] else offer["credits"]
+    if not leaving:
+        return ""
+    bookings = now.get("bookings", [])
+    if not set(leaving) <= {b["id"] for b in bookings}:
+        return "This room is not in our last my_status. Call my_status first."
+    # A promise is not a payment, so it does not count here.
+    if credits is not None and credits < MIN_CREDITS:
+        return f"Team rule: we do not give a room for {credits} credits now. The limit is {MIN_CREDITS}."
     # We never end a day without a room. now.json does not show the day of a room
     # that we would get, so a swap counts too.
-    bookings = now.get("bookings", [])
-    kept_days = {b["start"][:10] for b in bookings if b["id"] not in offer["get"]}
+    kept = [b for b in bookings if b["id"] not in leaving]
     for b in bookings:
-        if b["id"] in offer["get"] and b["start"][:10] not in kept_days:
+        if b["id"] in leaving and b["start"][:10] not in {k["start"][:10] for k in kept}:
             return f"Team rule: {b['id']} is our last room on {b['start'][:10]}. We do not give it away."
     needs = now.get("needs", [])
-    lost = points(needs, bookings) - points(needs, [b for b in bookings if b["id"] not in offer["get"]])
+    lost = points(needs, bookings) - points(needs, kept)
     if lost > 0:
-        return f"Team rule: this trade takes a room that covers our need. We would lose {lost} points."
+        return f"Team rule: this takes a room that covers our need. We would lose {lost} points."
     return ""
 
 
