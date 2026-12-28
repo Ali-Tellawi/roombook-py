@@ -2,7 +2,7 @@
   "hooks": {
     "PreToolUse": [
       {
-        "matcher": "mcp__arena__(accept_trade|offer_trade|sell|cancel_booking)",
+        "matcher": "mcp__arena__(accept_trade|offer_trade|sell|cancel_booking|pay)",
         "hooks": [
           {
             "type": "command",

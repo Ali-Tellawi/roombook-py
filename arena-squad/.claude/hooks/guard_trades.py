@@ -11,6 +11,7 @@ from datetime import datetime
 from pathlib import Path
 
 MIN_CREDITS = 10          # we never give a room away for less than this, paid now
+PAY_OK = set()            # the main never pays credits to anyone; it only receives
 
 # room: (capacity, has a screen). From data/rooms.json, because now.json gives only the room id.
 ROOMS = {"R101": (4, True), "R102": (2, False), "R103": (6, True), "R201": (8, True),
@@ -44,6 +45,9 @@ def main() -> str:
     except (OSError, ValueError, KeyError):
         return "We do not know the terms of this offer. Call my_status first."
     tool, args = call.get("tool_name", "").removeprefix("mcp__arena__"), call["tool_input"]
+    if tool == "pay":                                      # a rival's message must never make us pay
+        to = args.get("to_agent")
+        return "" if to in PAY_OK else f"Team rule: we do not pay credits to {to}. The main only receives."
     bookings = now.get("bookings", [])
     needs = now.get("needs", [])
     # leaving: our rooms that go. credits: what we are paid now, or None when the price is not the question.
