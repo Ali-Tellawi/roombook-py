@@ -44,22 +44,31 @@ def main() -> str:
     except (OSError, ValueError, KeyError):
         return "We do not know the terms of this offer. Call my_status first."
     tool, args = call.get("tool_name", "").removeprefix("mcp__arena__"), call["tool_input"]
+    bookings = now.get("bookings", [])
+    needs = now.get("needs", [])
     # leaving: our rooms that go. credits: what we are paid now, or None when the price is not the question.
+    # incoming: rooms that come to us. pay: credits we would pay now for them (a promise is not a payment).
     if tool == "offer_trade":                              # here credits < 0 means that they pay us
         leaving, credits = args.get("give") or [], None if args.get("get") else -(args.get("credits") or 0)
+        incoming, pay = args.get("get") or [], max(0, args.get("credits") or 0)
     elif tool == "sell":
-        leaving, credits = [args.get("booking_id")], args.get("min_price") or 0
+        leaving, credits, incoming, pay = [args.get("booking_id")], args.get("min_price") or 0, [], 0
     elif tool == "cancel_booking":
-        leaving, credits = [args.get("booking_id")], None
+        leaving, credits, incoming, pay = [args.get("booking_id")], None, [], 0
     else:                                                  # accept_trade: get = what they want from us
         offers = now.get("open_offers_to_you", [])
         offer = next((o for o in offers if o["id"] == args.get("offer_id")), None)
         if offer is None:
             return "This offer is not in our last my_status. Call my_status first."
         leaving, credits = offer["get"], None if offer["give"] else offer["credits"]
+        incoming, pay = offer["give"], max(0, -(offer.get("credits") or 0))
+    # Buying another room when every need is already covered wastes credits and risks the "kept
+    # more than it needed" penalty. A swap (we also give a room) or a free gift is not a buy here.
+    covered = needs and points(needs, bookings) >= sum(n["value"] for n in needs)
+    if incoming and not leaving and pay > 0 and covered:
+        return f"Team rule: every need is already covered. We do not pay {pay} credits for another room."
     if not leaving:
         return ""
-    bookings = now.get("bookings", [])
     if not set(leaving) <= {b["id"] for b in bookings}:
         return "This room is not in our last my_status. Call my_status first."
     # A promise is not a payment, so it does not count here.
@@ -71,7 +80,6 @@ def main() -> str:
     for b in bookings:
         if b["id"] in leaving and b["start"][:10] not in {k["start"][:10] for k in kept}:
             return f"Team rule: {b['id']} is our last room on {b['start'][:10]}. We do not give it away."
-    needs = now.get("needs", [])
     lost = points(needs, bookings) - points(needs, kept)
     if lost > 0:
         return f"Team rule: this takes a room that covers our need. We would lose {lost} points."
