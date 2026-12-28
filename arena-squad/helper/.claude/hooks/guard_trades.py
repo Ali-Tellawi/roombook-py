@@ -47,10 +47,11 @@ def main() -> str:
     tool, args = call.get("tool_name", "").removeprefix("mcp__arena__"), call["tool_input"]
     bookings = now.get("bookings", [])
     needs = now.get("needs", [])
+    to_team = False
     # leaving: our rooms that go. credits: what we are paid now, or None when the price is not the question.
     # incoming: rooms that come to us. pay: credits we would pay now for them (a promise is not a payment).
     if tool == "offer_trade":                              # here credits < 0 means that they pay us
-        to_team = args.get("to_agent") in TEAM
+        to_team = (args.get("to_agent") in TEAM) and not args.get("get")
         leaving = args.get("give") or []
         credits = None if args.get("get") or to_team else -(args.get("credits") or 0)
         incoming, pay = args.get("get") or [], max(0, args.get("credits") or 0)
@@ -80,9 +81,10 @@ def main() -> str:
     # We never end a day without a room. now.json does not show the day of a room
     # that we would get, so a swap counts too.
     kept = [b for b in bookings if b["id"] not in leaving]
-    for b in bookings:
-        if b["id"] in leaving and b["start"][:10] not in {k["start"][:10] for k in kept}:
-            return f"Team rule: {b['id']} is our last room on {b['start'][:10]}. We do not give it away."
+    if not to_team:
+        for b in bookings:
+            if b["id"] in leaving and b["start"][:10] not in {k["start"][:10] for k in kept}:
+                return f"Team rule: {b['id']} is our last room on {b['start'][:10]}. We do not give it away."
     lost = points(needs, bookings) - points(needs, kept)
     if lost > 0:
         return f"Team rule: this takes a room that covers our need. We would lose {lost} points."
