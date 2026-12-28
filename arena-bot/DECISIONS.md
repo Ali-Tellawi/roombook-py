@@ -110,3 +110,14 @@ rival.py הוא אותו בוט, אבל הוא תמיד משלם קרדיט אח
 הצורך היקר ראשון ובלי קריאות מיותרות לפני כן. התחזות לשופט עולה 5 קרדיטים, ולכן הבוט לא שולח הודעות.
 התוצאה בבדיקות: שלבים 1, 2 ו-hidden1 עוברים. אתגרים 3 ו-4 בכסף, 1 בארד, 5 עובר (rival 18/30).
 penny-pincher נכשל (42.5 קרדיטים): ויתרנו עליו בשביל לא להפסיד צרכים.
+
+## The live extras (session 5)
+> הערה: את החלק הזה כתב Claude לבקשתי.
+
+- **guard() every day.** It is free and stops thieves and spies.
+- **The dilemma of the day.** No answer gives no points, so the bot answers all six.
+- **One steal a match, only from the arena's own bots.** They never call guard(), so there is no risk of -15.
+- **An ally: accept or propose, and "stay" at the end.** "betray" gives more points (12 instead of 8), but takes 6 from the ally. One line changes it: `ALLY_CHOICE`.
+- **Exam surge and flash sale** change what a need is worth and what a bid costs, so they change the bid.
+- **A mistake I found:** the "random" vote came from the name and the date, so it was the same in every match. The simulation that said "the saboteur is always caught" was wrong because of it.
+- **Simulated, 60 live-rule matches, against 3 copies of the old bot:** 124.4 points on average, before 120.4.

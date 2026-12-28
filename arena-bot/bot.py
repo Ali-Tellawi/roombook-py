@@ -13,13 +13,17 @@ def play(game, phase):
     try:
         if phase == "bids":
             bid_for_today(game)
+            answer_dilemma(game)
         elif phase == "trading":
             MEMORY["rules"] = game.rules() or {}       # here, not before the bids: the first bids pay half
+            if MEMORY["rules"].get("theft") or MEMORY["rules"].get("spying"):
+                game.guard()                           # free, and it stops thieves and spies: every day
             answer_offers(game)
             if is_saboteur(game.my_status()):
                 give_spare_rooms(game)                 # and no offers to students: they would suspect me
             else:
                 buy_missing_rooms(game)
+            find_an_ally(game)
             ask_the_librarian(game)
     except Exception:  # noqa: BLE001  an odd answer from the host must not cost the rest of the match
         if RAISE_ERRORS:
@@ -76,15 +80,37 @@ def buy_missing_rooms(game):
     sold = [w for w in market.get("last_winning_bids", [])
             if w.get("booking_id") and w.get("agent") not in (None, me, *MEMORY["sellers"])
             and w.get("start", "")[:10] == day]
+    can_steal = rules.get("theft") and not status.get("steal_used")
+    listings = [li for li in market.get("listings", []) if li["seller"] != me]
     for need in missing_needs(status, market, rules, day):
-        if held_today >= MAX_BOOKINGS_PER_DAY or not sold:
+        if held_today >= MAX_BOOKINGS_PER_DAY:
             return
         fitting = [w for w in sold if covers(need, day, w, rooms, rules)]
+        # Once a match, a legal steal. Only from the arena's own bots: they never call guard().
+        house = [w for w in fitting if w["agent"] in HOUSE_BOTS]
+        if can_steal and house and (value_of(need) >= STEAL_VALUE or market["round"] >= market["rounds"] - 1):
+            can_steal = False
+            if game.steal(house[0]["agent"], house[0]["booking_id"]).get("ok"):
+                sold.remove(house[0])
+                held_today += 1
+                continue
+        # The open market: a sealed bid on a listing that covers the need.
+        for_sale = [li for li in listings if covers(need, day, {**li, "room_id": li["room"]}, rooms, rules)]
+        if for_sale:
+            li = min(for_sale, key=lambda li: li["min_price"])
+            price = min(max(li["min_price"], int(value_of(need) * share)), can_pay)
+            if price >= li["min_price"] and value_of(need) > price * credit:
+                if game.buy(li["id"], price).get("ok"):
+                    listings.remove(li)
+                    can_pay -= price
+                    held_today += 1
+                    continue
+        fitting = [w for w in fitting if w["agent"] not in HOUSE_BOTS]   # they never sell
         if not fitting:
             continue
         w = min(fitting, key=lambda w: w.get("credits", 0))
-        price = min(max(w.get("credits", 0) + 1, int(need["value"] * share)), can_pay)
-        if price < 1 or need["value"] <= price * credit:
+        price = min(max(w.get("credits", 0) + 1, int(value_of(need) * share)), can_pay)
+        if price < 1 or value_of(need) <= price * credit:
             continue                                   # not worth it
         note = f"Hi {w['agent']}, {price} credits for your {w['room_id']} booking {w['booking_id']}?"
         result = game.offer_trade(w["agent"], [], [w["booking_id"]], price, note)
@@ -96,6 +122,54 @@ def buy_missing_rooms(game):
             sold.remove(w)
             can_pay -= price
             held_today += 1
+
+
+STEAL_VALUE = 20              # the one steal of the match: a need worth at least this (or the last days)
+
+
+# ---------------------------------------------------------------- live extras (rules/core-rules.md)
+DILEMMAS = {"snack_fund": "share", "lights_out": "go", "big_table": "alone", "lucky_draw": "safe",
+            "two_thirds": 22}
+ALLY_CHOICE = "stay"          # "stay" or "betray", in the last round
+
+
+def answer_dilemma(game):
+    """The question of the day. No answer gives no points, so I answer every question that I know."""
+    status = game.my_status()
+    question = status.get("dilemma") or {}
+    choice = DILEMMAS.get(question.get("id"))
+    if question.get("id") == "quiet_wing":             # the emptier side wins: choose by chance
+        choice = random.choice(["left", "right"])
+    if choice is not None:
+        game.answer_dilemma(choice)
+
+
+def find_an_ally(game):
+    """+8 each when both stay. Accept a student's proposal, or propose to one a day on the first days."""
+    if not MEMORY["rules"].get("alliances"):
+        return
+    status, market = game.my_status(), game.see_market()
+    if status.get("alliance"):
+        if market["round"] >= market["rounds"]:
+            game.alliance_choice(ALLY_CHOICE)
+        return
+    asked_me = [p for p in status.get("alliance_proposals_to_me", []) if p not in HOUSE_BOTS]
+    if asked_me and game.accept_alliance(asked_me[0]).get("ok"):
+        return
+    already = status.get("alliance_proposals_from_me", [])
+    known = [p for p in sorted(market.get("reputation", {}))
+             if p != status["agent"] and p not in HOUSE_BOTS and p not in already]
+    if known and market["round"] <= 2:                 # later most are taken, and a refusal costs a point
+        game.propose_alliance(random.Random(f"{status['agent']}:ally:{market['date']}").choice(known))
+
+
+def value_of(need):
+    """What a need is worth, with the exam surge (a day whose needs are worth double)."""
+    return need["value"] * MEMORY["surge"].get(need.get("day"), 1)
+
+
+def effects_today(market):
+    return (market.get("event_of_the_day") or {}).get("effects", {})
 
 
 # ---------------------------------------------------------------- meetings and the saboteur
@@ -123,7 +197,7 @@ def suspect(status, market, meeting):
     me = status["agent"]
     players = {w.get("agent") for w in market.get("last_winning_bids", [])} | set(MEMORY["pushy"])
     players |= {meeting.get("against"), meeting.get("reported_by"), *meeting.get("voted_so_far", [])}
-    players |= MEMORY["players"]
+    players |= MEMORY["players"] | set(market.get("reputation", {}))
     students = sorted(p for p in players if p and p != me and p not in HOUSE_BOTS)
     pushy = {p: n for p, n in MEMORY["pushy"].items() if p in students}
     if pushy:
@@ -131,7 +205,7 @@ def suspect(status, market, meeting):
     if meeting.get("against") in students:
         return meeting["against"]
     if students:
-        return random.Random(f"{me}:{market['date']}").choice(students)
+        return random.choice(students)                 # by real chance: not the same vote in every match
     return "skip"
 
 
@@ -176,7 +250,7 @@ def missing_needs(status, market, rules, day):
     today = [n for n in status["needs"] if n["day"] == market["round"] - 1]
     free = list(status["bookings"])
     missing = []
-    for need in sorted(today, key=lambda n: -n["value"]):
+    for need in sorted(today, key=lambda n: -value_of(n)):
         b = next((b for b in free if covers(need, day, b, rooms, rules)), None)
         if b is None:
             missing.append(need)
@@ -219,12 +293,12 @@ def need_points(needs, bookings, market, rules):
     today = date.fromisoformat(market["date"])
     first_day = today - timedelta(days=market["round"] - 1)
     used, points = set(), 0
-    for need in sorted(needs, key=lambda n: -n["value"]):
+    for need in sorted(needs, key=lambda n: -value_of(n)):
         day = (first_day + timedelta(days=need["day"])).isoformat()
         for b in bookings:
             if b.get("booking_id", b.get("id")) not in used and covers(need, day, b, rooms, rules):
                 used.add(b.get("booking_id", b.get("id")))
-                points += need["value"]
+                points += value_of(need)
                 break
     return points
 
@@ -250,14 +324,15 @@ def minutes_between(start, end):
 
 # What the bot remembers during one match. Only public information: winning bids, and my own bids.
 MEMORY = {"seen": [], "my_bids": [], "lost": 0, "rules": {}, "offers": [], "unanswered": 0, "sellers": set(),
-          "asked": False, "pushy": {}, "given": set(), "players": set()}
+          "asked": False, "pushy": {}, "given": set(), "players": set(), "surge": {}}
 
 
 def remember(market, status):
     """Once a day, before bidding: who won where (everybody), and which of my bids lost."""
     if market["round"] == 1:                          # a new match
         MEMORY.update(seen=[], my_bids=[], lost=0, rules={}, offers=[], unanswered=0, sellers=set(),
-                      asked=False, pushy={}, given=set(), players=set())
+                      asked=False, pushy={}, given=set(), players=set(), surge={})
+    MEMORY["surge"][market["round"] - 1] = effects_today(market).get("need_multiplier", 1)
     me = status["agent"]
     MEMORY["players"] |= {w.get("agent") for w in market.get("last_winning_bids", []) if w.get("agent")}
     # Where everybody else went, at what hour, and for how much: (room_id, "HH:MM", "HH:MM", credits).
@@ -280,7 +355,7 @@ def bid_for_today(game):
     today = market["round"] - 1                       # needs count the days from 0 (Sunday)
     held_today = sum(1 for b in status["bookings"] if b["start"][:10] == market["date"])
     needs = [n for n in status["needs"] if n["day"] == today]
-    needs.sort(key=lambda n: -n["value"])             # the most valuable needs first
+    needs.sort(key=lambda n: -value_of(n))             # the most valuable needs first
     crowded = crowded_hours(market, status)
     placed = 0
     for need in needs[:max(0, MAX_BOOKINGS_PER_DAY - held_today)]:
@@ -295,7 +370,7 @@ def bid_for_today(game):
         going = max(here, default=0)
         if going:
             can_pay = status["balance"] - status["open_bids_credits"]
-            credits = max(credits, min(going + 1, int(need["value"] * MAX_SHARE), can_pay))
+            credits = max(credits, min(going + 1, int(value_of(need) * MAX_SHARE), can_pay))
         if credits < 1:
             continue
         # No extra call before the bid: the first 3 bids of the day pay half (the house rule "early bird").
@@ -305,7 +380,8 @@ def bid_for_today(game):
             take(room, start, need["minutes"])         # my next bid today must not overlap this one
             MEMORY["my_bids"].append((room["room_id"], f"{market['date']}T{start}"))
             placed += 1
-    if placed == 0 and held_today < MAX_BOOKINGS_PER_DAY:
+    # The saboteur also wants one spare room a day: giving it away is worth +10.
+    if (placed == 0 or is_saboteur(status)) and placed + held_today < MAX_BOOKINGS_PER_DAY:
         bid_for_any_room(game, market, status)
 
 
@@ -387,11 +463,13 @@ def choose_credits(need, status, safe, choices, market=None):
     else:
         share = SHARE_SAFE if safe else SHARE_UNSURE
     share = min(MAX_SHARE, share * (1 + LOST_RAISE * MEMORY["lost"]))   # I lost bids: the others pay more
+    if market and effects_today(market).get("discount"):           # a flash sale: winners pay half
+        share = min(MAX_SHARE, share * 2)
     if MEMORY["rules"].get("leftover_credit_value", 0.25) == 0:   # a credit left at the end is worth nothing
         share = min(MAX_SHARE, share * 2)
         if market and market["round"] >= market["rounds"]:
             return max(0, can_pay)                     # last day: everything that is left
-    return min(max(1, int(need["value"] * share)), can_pay)
+    return min(max(1, int(value_of(need) * share)), can_pay)
 
 
 SHARE_SAFE = 0.2
