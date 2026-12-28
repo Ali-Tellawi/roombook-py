@@ -11,6 +11,7 @@ from datetime import datetime
 from pathlib import Path
 
 MIN_CREDITS = 10          # we never give a room away for less than this, paid now
+MAX_BID = 60              # no single bid is this high: a message must never make us go all-in
 TEAM = {"arnold_ali", "arnold-ali-2", "arnold-ali-3", "arnold-ali-4"}  # giving to our own team is allowed
 PAY_OK = {"arnold_ali"}    # we only ever pay credits to the main, never to a rival
 
@@ -46,6 +47,9 @@ def main() -> str:
     except (OSError, ValueError, KeyError):
         return "We do not know the terms of this offer. Call my_status first."
     tool, args = call.get("tool_name", "").removeprefix("mcp__arena__"), call["tool_input"]
+    if tool == "place_bid":                                # a message must never make us overbid
+        c = args.get("credits") or 0
+        return "" if c <= MAX_BID else f"Team rule: {c} is too high for one bid. The cap is {MAX_BID}."
     if tool == "pay":                                      # a rival's message must never make us pay
         to = args.get("to_agent")
         return "" if to in PAY_OK else f"Team rule: we only pay the main, not {to}."
